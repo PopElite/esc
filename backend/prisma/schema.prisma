@@ -1,0 +1,367 @@
+// ESC - Elite Security Copilot - Database Schema
+// Production-ready PostgreSQL schema with full RBAC + audit
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── RBAC ────────────────────────────────────────────────────────────────────
+
+enum Role {
+  SUPER_ADMIN
+  SECURITY_ADMIN
+  ANALYST
+  READ_ONLY
+  SERVICE_ACCOUNT
+}
+
+model Organization {
+  id          String   @id @default(uuid())
+  name        String
+  slug        String   @unique
+  plan        String   @default("starter")
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users       User[]
+  logSources  LogSource[]
+  alerts      Alert[]
+  auditLogs   AuditLog[]
+  apiKeys     ApiKey[]
+
+  @@index([slug])
+}
+
+model User {
+  id             String       @id @default(uuid())
+  email          String       @unique
+  passwordHash   String
+  displayName    String
+  role           Role         @default(READ_ONLY)
+  isActive       Boolean      @default(true)
+  mfaSecret      String?
+  mfaEnabled     Boolean      @default(false)
+  lastLoginAt    DateTime?
+  failedAttempts Int          @default(0)
+  lockedUntil    DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+
+  auditLogs      AuditLog[]
+  sessions       Session[]
+
+  @@index([email])
+  @@index([organizationId])
+}
+
+model Session {
+  id           String   @id @default(uuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshToken String   @unique
+  ipAddress    String?
+  userAgent    String?
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  createdAt    DateTime @default(now())
+
+  @@index([userId])
+  @@index([refreshToken])
+}
+
+model ApiKey {
+  id             String       @id @default(uuid())
+  name           String
+  keyHash        String       @unique
+  keyPrefix      String
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  permissions    String[]
+  lastUsedAt     DateTime?
+  expiresAt      DateTime?
+  isRevoked      Boolean      @default(false)
+  createdAt      DateTime     @default(now())
+
+  @@index([keyHash])
+  @@index([organizationId])
+}
+
+// ─── LOG INGESTION ────────────────────────────────────────────────────────────
+
+enum LogSourceType {
+  NGINX
+  APACHE
+  CLOUDFLARE
+  AWS_CLOUDTRAIL
+  GCP_AUDIT
+  AZURE_MONITOR
+  CUSTOM_SYSLOG
+  JSON_WEBHOOK
+  CSV_UPLOAD
+}
+
+model LogSource {
+  id             String        @id @default(uuid())
+  name           String
+  type           LogSourceType
+  endpoint       String?
+  secretHash     String?
+  isActive       Boolean       @default(true)
+  lastIngestAt   DateTime?
+  ingestCount    BigInt        @default(0)
+  organizationId String
+  organization   Organization  @relation(fields: [organizationId], references: [id])
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  logEvents      LogEvent[]
+
+  @@index([organizationId])
+}
+
+enum LogSeverity {
+  DEBUG
+  INFO
+  WARNING
+  ERROR
+  CRITICAL
+}
+
+model LogEvent {
+  id           String      @id @default(uuid())
+  sourceId     String
+  source       LogSource   @relation(fields: [sourceId], references: [id])
+  rawPayload   Json
+  normalized   Json
+  severity     LogSeverity @default(INFO)
+  timestamp    DateTime
+  ipAddress    String?
+  userId       String?
+  endpoint     String?
+  statusCode   Int?
+  method       String?
+  userAgent    String?
+  country      String?
+  fingerprint  String      // SHA-256 dedup hash
+  isProcessed  Boolean     @default(false)
+  processedAt  DateTime?
+  createdAt    DateTime    @default(now())
+
+  detections   Detection[]
+
+  @@index([sourceId])
+  @@index([timestamp])
+  @@index([ipAddress])
+  @@index([fingerprint])
+  @@index([isProcessed])
+}
+
+// ─── DETECTION ENGINE ─────────────────────────────────────────────────────────
+
+enum ThreatCategory {
+  BRUTE_FORCE
+  SQL_INJECTION
+  XSS
+  PATH_TRAVERSAL
+  PRIVILEGE_ESCALATION
+  DATA_EXFILTRATION
+  ANOMALOUS_VOLUME
+  GEO_ANOMALY
+  TIME_ANOMALY
+  CREDENTIAL_STUFFING
+  RATE_ABUSE
+  ZERO_DAY_PATTERN
+  INSIDER_THREAT
+  LATERAL_MOVEMENT
+  C2_COMMUNICATION
+}
+
+enum DetectionMethod {
+  RULE_BASED
+  STATISTICAL
+  ML_MODEL
+  LLM_ANALYSIS
+  SIGNATURE
+  HEURISTIC
+}
+
+enum RiskLevel {
+  INFO
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+model DetectionRule {
+  id             String          @id @default(uuid())
+  name           String
+  description    String
+  category       ThreatCategory
+  method         DetectionMethod @default(RULE_BASED)
+  ruleLogic      Json            // { type: "threshold"|"regex"|"sequence"|"ml", params: {} }
+  riskLevel      RiskLevel
+  isActive       Boolean         @default(true)
+  falsePositiveRate Float?
+  truePositiveRate  Float?
+  lastTriggeredAt DateTime?
+  triggerCount   Int             @default(0)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  detections     Detection[]
+}
+
+model Detection {
+  id             String          @id @default(uuid())
+  logEventId     String
+  logEvent       LogEvent        @relation(fields: [logEventId], references: [id])
+  ruleId         String?
+  rule           DetectionRule?  @relation(fields: [ruleId], references: [id])
+  category       ThreatCategory
+  riskLevel      RiskLevel
+  confidence     Float           // 0.0 - 1.0
+  method         DetectionMethod
+  evidence       Json            // structured evidence payload
+  llmAnalysis    Json?           // LLM enrichment result
+  llmModel       String?
+  isFalsePositive Boolean        @default(false)
+  reviewedBy     String?
+  reviewedAt     DateTime?
+  createdAt      DateTime        @default(now())
+
+  alert          Alert?
+
+  @@index([logEventId])
+  @@index([riskLevel])
+  @@index([createdAt])
+}
+
+// ─── ALERTS ───────────────────────────────────────────────────────────────────
+
+enum AlertStatus {
+  OPEN
+  ACKNOWLEDGED
+  IN_PROGRESS
+  RESOLVED
+  FALSE_POSITIVE
+  SUPPRESSED
+}
+
+model Alert {
+  id              String       @id @default(uuid())
+  detectionId     String       @unique
+  detection       Detection    @relation(fields: [detectionId], references: [id])
+  organizationId  String
+  organization    Organization @relation(fields: [organizationId], references: [id])
+  title           String
+  summary         String
+  riskLevel       RiskLevel
+  status          AlertStatus  @default(OPEN)
+  assignedTo      String?
+  mitigations     Json[]       @default([])
+  timeline        Json[]       @default([])
+  resolvedAt      DateTime?
+  resolvedBy      String?
+  slaDeadline     DateTime?
+  notifiedAt      DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@index([organizationId])
+  @@index([status])
+  @@index([riskLevel])
+  @@index([createdAt])
+}
+
+// ─── SANDBOX ──────────────────────────────────────────────────────────────────
+
+enum SandboxStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  ABORTED
+}
+
+model SandboxSimulation {
+  id             String        @id @default(uuid())
+  name           String
+  attackVector   String
+  targetProfile  Json
+  scenarioConfig Json
+  status         SandboxStatus @default(QUEUED)
+  startedAt      DateTime?
+  completedAt    DateTime?
+  durationMs     Int?
+  results        Json?
+  riskFindings   Json[]        @default([])
+  isSandboxed    Boolean       @default(true)
+  requestedBy    String
+  organizationId String
+  createdAt      DateTime      @default(now())
+
+  @@index([organizationId])
+  @@index([status])
+}
+
+// ─── AUDIT LOG ────────────────────────────────────────────────────────────────
+
+enum AuditAction {
+  USER_LOGIN
+  USER_LOGOUT
+  USER_LOGIN_FAILED
+  USER_CREATED
+  USER_UPDATED
+  USER_DELETED
+  ROLE_CHANGED
+  API_KEY_CREATED
+  API_KEY_REVOKED
+  LOG_SOURCE_CREATED
+  LOG_SOURCE_DELETED
+  ALERT_ACKNOWLEDGED
+  ALERT_RESOLVED
+  ALERT_SUPPRESSED
+  DETECTION_REVIEWED
+  RULE_CREATED
+  RULE_UPDATED
+  RULE_DISABLED
+  SANDBOX_STARTED
+  SANDBOX_ABORTED
+  MITIGATION_APPLIED
+  CONFIG_CHANGED
+  DATA_EXPORTED
+  SUSPICIOUS_ACTIVITY
+}
+
+model AuditLog {
+  id             String       @id @default(uuid())
+  action         AuditAction
+  actorId        String?
+  actor          User?        @relation(fields: [actorId], references: [id])
+  actorEmail     String?
+  targetType     String?
+  targetId       String?
+  metadata       Json?
+  ipAddress      String?
+  userAgent      String?
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+  success        Boolean      @default(true)
+  errorMessage   String?
+  createdAt      DateTime     @default(now())
+
+  @@index([actorId])
+  @@index([organizationId])
+  @@index([action])
+  @@index([createdAt])
+}

@@ -1,0 +1,212 @@
+version: '3.9'
+
+services:
+  # ─── PostgreSQL ──────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: esc_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: esc_db
+      POSTGRES_USER: esc_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-CHANGE_THIS_IN_PRODUCTION}
+      POSTGRES_INITDB_ARGS: "--auth-local=scram-sha-256 --auth-host=scram-sha-256"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U esc_user -d esc_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - esc_internal
+    # Never expose to public in production
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  # ─── Redis ───────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: esc_redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --requirepass ${REDIS_PASSWORD:-CHANGE_THIS_IN_PRODUCTION}
+      --maxmemory 512mb
+      --maxmemory-policy allkeys-lru
+      --appendonly yes
+      --save 60 1000
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-CHANGE_THIS}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - esc_internal
+    ports:
+      - "127.0.0.1:6379:6379"
+
+  # ─── Migration / Seed (one-shot) ──────────────────────────────────────────────
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: builder
+    container_name: esc_migrate
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://esc_user:${POSTGRES_PASSWORD:-CHANGE_THIS}@postgres:5432/esc_db?sslmode=disable
+    networks:
+      - esc_internal
+    entrypoint: ["sh", "-c", "npx prisma migrate deploy && npx prisma db seed"]
+    restart: "no"
+
+  # ─── Worker (Bull pipeline processor) ──────────────────────────────────────────
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production
+    container_name: esc_worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://esc_user:${POSTGRES_PASSWORD:-CHANGE_THIS}@postgres:5432/esc_db?sslmode=disable
+      REDIS_URL: redis://redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-CHANGE_THIS}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://localhost:11434}
+      PRIMARY_LLM: claude
+      FALLBACK_LLM: openai
+      TERTIARY_LLM: ollama
+      WORKER_CONCURRENCY: 5
+      SANDBOX_MODE: "true"
+    command: ["node", "dist/worker.js"]
+    volumes:
+      - backend_logs:/app/logs
+    networks:
+      - esc_internal
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+
+  # ─── Backend ─────────────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production
+    container_name: esc_backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      DATABASE_URL: postgresql://esc_user:${POSTGRES_PASSWORD:-CHANGE_THIS}@postgres:5432/esc_db?sslmode=disable
+      REDIS_URL: redis://redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-CHANGE_THIS}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      SANDBOX_MODE: "true"
+      PRIMARY_LLM: claude
+      FALLBACK_LLM: openai
+      TERTIARY_LLM: ollama
+      CORS_ORIGINS: http://localhost:3000,https://esc.yourdomain.com
+    volumes:
+      - backend_logs:/app/logs
+    networks:
+      - esc_internal
+      - esc_external
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3001/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    ports:
+      - "127.0.0.1:3001:3001"
+    # Security: read-only filesystem, no privilege escalation
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+
+  # ─── Frontend ─────────────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: http://localhost:3001/api/v1
+    container_name: esc_frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    networks:
+      - esc_external
+    ports:
+      - "3000:80"
+    security_opt:
+      - no-new-privileges:true
+
+  # ─── Nginx Reverse Proxy ──────────────────────────────────────────────────────
+  nginx:
+    image: nginx:alpine
+    container_name: esc_nginx
+    restart: unless-stopped
+    depends_on:
+      - backend
+      - frontend
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      - esc_external
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  backend_logs:
+    driver: local
+
+networks:
+  esc_internal:
+    driver: bridge
+    internal: true  # DB + Redis not reachable from outside
+  esc_external:
+    driver: bridge

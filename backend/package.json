@@ -1,0 +1,55 @@
+{
+  "name": "esc-backend",
+  "version": "1.0.0",
+  "description": "Elite Security Copilot - Backend API",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "ts-node-dev --respawn src/index.ts",
+    "worker": "ts-node-dev --respawn src/worker.ts",
+    "worker:prod": "node dist/worker.js",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "db:seed": "ts-node prisma/seed.ts",
+    "test": "jest"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "express-rate-limit": "^7.1.5",
+    "helmet": "^7.1.0",
+    "cors": "^2.8.5",
+    "compression": "^1.7.4",
+    "bcryptjs": "^2.4.3",
+    "jsonwebtoken": "^9.0.2",
+    "ioredis": "^5.3.2",
+    "pg": "^8.11.3",
+    "@prisma/client": "^5.7.1",
+    "zod": "^3.22.4",
+    "uuid": "^9.0.1",
+    "winston": "^3.11.0",
+    "node-cron": "^3.0.3",
+    "bull": "^4.12.2",
+    "axios": "^1.6.5",
+    "dotenv": "^16.3.1",
+    "express-async-errors": "^3.1.1",
+    "xss": "^1.0.14"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^20.10.0",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/jsonwebtoken": "^9.0.5",
+    "@types/uuid": "^9.0.7",
+    "@types/compression": "^1.7.5",
+    "@types/cors": "^2.8.17",
+    "@types/bull": "^4.10.0",
+    "typescript": "^5.3.3",
+    "ts-node": "^10.9.2",
+    "ts-node-dev": "^2.0.0",
+    "prisma": "^5.7.1"
+  },
+  "prisma": {
+    "seed": "ts-node prisma/seed.ts"
+  }
+}
