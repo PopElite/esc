@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:3001/api/v1';
+const API_BASE = import.meta.env.VITE_API_URL || '/api/v1';
 
 export const api = axios.create({ baseURL: API_BASE });
 
@@ -38,6 +38,20 @@ export interface Alert {
   };
 }
 
+export interface DashboardStats {
+  alertsLast24h: {
+    total: number;
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+  };
+  alertsByCategory: Record<string, number>;
+  totalLogEventsIngested: number;
+  detectionEngineStats: Record<string, unknown>;
+  queueHealth: Record<string, unknown>;
+}
+
 export async function fetchAlerts(params?: { status?: string; riskLevel?: string }): Promise<{ alerts: Alert[]; total: number }> {
   const res = await api.get('/alerts', { params });
   return res.data.data;
@@ -48,7 +62,7 @@ export async function acknowledgeAlert(id: string): Promise<Alert> {
   return res.data.data;
 }
 
-export async function fetchDashboardStats(): Promise<Record<string, unknown>> {
+export async function fetchDashboardStats(): Promise<DashboardStats> {
   const res = await api.get('/dashboard/stats');
   return res.data.data;
 }
@@ -65,5 +79,15 @@ export interface IngestEvent {
 
 export async function ingestLogs(sourceId: string, events: IngestEvent[], analyzeWithLLM = true) {
   const res = await api.post('/logs/ingest', { sourceId, events, analyzeWithLLM });
+  return res.data.data;
+}
+
+export async function generateMitigationPlan(alert: Record<string, unknown>) {
+  const res = await api.post('/analysis/mitigation', { alert });
+  return res.data.data;
+}
+
+export async function runSandboxSimulation(payload: Record<string, unknown>) {
+  const res = await api.post('/sandbox/simulate', payload);
   return res.data.data;
 }

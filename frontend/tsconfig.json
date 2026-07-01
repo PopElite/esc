@@ -5,17 +5,25 @@
     "lib": ["ES2020", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "skipLibCheck": true,
+
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
     "noEmit": true,
+
     "jsx": "react-jsx",
+
     "strict": true,
     "noUnusedLocals": false,
     "noUnusedParameters": false,
-    "noFallthroughCasesInSwitch": true
+    "noFallthroughCasesInSwitch": true,
+
+    // ✅ AJOUT CRUCIAL POUR VITE
+    "types": ["vite/client"]
   },
-  "include": ["src"],
+
+  "include": ["src", "vite-env.d.ts"],
+
   "references": [{ "path": "./tsconfig.node.json" }]
 }

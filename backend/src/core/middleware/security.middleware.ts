@@ -177,18 +177,36 @@ export function errorHandler(
 // ─── CORS ─────────────────────────────────────────────────────────────────────
 
 export function corsOptions() {
-  const allowedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:3000').split(',');
+  const defaultOrigins = [
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'http://0.0.0.0:3000',
+  ];
+  const configuredOrigins = new Set(
+    [...defaultOrigins, ...((process.env.CORS_ORIGINS || 'http://localhost:3000').split(',').map((value) => value.trim()).filter(Boolean))]
+  );
+
   return {
     origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
-      if (!origin || allowedOrigins.includes(origin)) {
+      if (!origin) {
+        callback(null, true);
+        return;
+      }
+
+      const normalizedOrigin = origin.trim();
+      const isLocalHost = /^(https?:\/\/)(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/.test(normalizedOrigin);
+
+      if (configuredOrigins.has(normalizedOrigin) || isLocalHost) {
         callback(null, true);
       } else {
-        logger.warn('CORS blocked', { origin });
+        logger.warn('CORS blocked', { origin: normalizedOrigin });
         callback(new Error('Not allowed by CORS'));
       }
     },
     credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'x-request-id', 'x-api-key'],
     exposedHeaders: ['x-request-id'],
     maxAge: 3600,

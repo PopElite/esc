@@ -51,11 +51,13 @@ const LoginSchema = z.object({
 router.post('/auth/login', authRateLimit, async (req: Request, res: Response) => {
   try {
     const body = LoginSchema.parse(req.body);
+    const normalizedEmail = body.email.trim().toLowerCase();
+    const normalizedPassword = body.password.replace(/\s+/g, '');
 
-    const user = await prisma.user.findUnique({ where: { email: body.email } });
+    const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
 
     if (!user || !user.isActive) {
-      logger.warn('Login failed - user not found or inactive', { email: body.email, ip: req.ip });
+      logger.warn('Login failed - user not found or inactive', { email: normalizedEmail, ip: req.ip });
       await new Promise(r => setTimeout(r, 500 + Math.random() * 500));
       res.status(401).json({ success: false, error: { code: 'INVALID_CREDENTIALS', message: 'Invalid email or password' } });
       return;
@@ -66,14 +68,14 @@ router.post('/auth/login', authRateLimit, async (req: Request, res: Response) =>
       return;
     }
 
-    const validPassword = await verifyPassword(body.password, user.passwordHash);
+    const validPassword = await verifyPassword(normalizedPassword, user.passwordHash);
 
     if (!validPassword) {
       await prisma.user.update({
         where: { id: user.id },
         data: { failedAttempts: { increment: 1 } },
       });
-      logger.warn('Login failed - invalid credentials', { email: body.email, ip: req.ip });
+      logger.warn('Login failed - invalid credentials', { email: normalizedEmail, ip: req.ip });
       await new Promise(r => setTimeout(r, 500 + Math.random() * 500));
       res.status(401).json({ success: false, error: { code: 'INVALID_CREDENTIALS', message: 'Invalid email or password' } });
       return;

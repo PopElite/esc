@@ -4,7 +4,7 @@ import { LLMAnalysis, RiskLevel } from '../../shared/types';
 
 // ─── Provider interfaces ───────────────────────────────────────────────────────
 
-type LLMProvider = 'claude' | 'openai' | 'ollama';
+type LLMProvider = 'google' | 'groq' | 'openrouter' | 'ollama';
 
 interface LLMResponse {
   content: string;
@@ -14,44 +14,34 @@ interface LLMResponse {
   tokensUsed?: number;
 }
 
-// ─── Claude (Anthropic) ───────────────────────────────────────────────────────
-
-async function callClaude(prompt: string, systemPrompt: string): Promise<LLMResponse> {
+async function callGoogleStudio(prompt: string, systemPrompt: string): Promise<LLMResponse> {
   const start = Date.now();
+  const apiKey = process.env.GOOGLE_STUDIO_API_KEY || process.env.GEMINI_API_KEY;
   const response = await axios.post(
-    'https://api.anthropic.com/v1/messages',
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
     {
-      model: 'claude-sonnet-4-6',
-      max_tokens: 1024,
-      system: systemPrompt,
-      messages: [{ role: 'user', content: prompt }],
+      contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${prompt}` }] }],
+      generationConfig: { temperature: 0.1, maxOutputTokens: 1024 },
     },
     {
-      headers: {
-        'x-api-key': process.env.ANTHROPIC_API_KEY,
-        'anthropic-version': '2023-06-01',
-        'content-type': 'application/json',
-      },
+      headers: { 'x-goog-api-key': apiKey, 'content-type': 'application/json' },
       timeout: 30000,
     }
   );
   return {
-    content: response.data.content[0].text,
-    model: response.data.model,
-    provider: 'claude',
+    content: response.data.candidates?.[0]?.content?.parts?.[0]?.text || '',
+    model: 'gemini-2.0-flash',
+    provider: 'google',
     latencyMs: Date.now() - start,
-    tokensUsed: response.data.usage?.output_tokens,
   };
 }
 
-// ─── OpenAI ───────────────────────────────────────────────────────────────────
-
-async function callOpenAI(prompt: string, systemPrompt: string): Promise<LLMResponse> {
+async function callGroq(prompt: string, systemPrompt: string): Promise<LLMResponse> {
   const start = Date.now();
   const response = await axios.post(
-    'https://api.openai.com/v1/chat/completions',
+    'https://api.groq.com/openai/v1/chat/completions',
     {
-      model: 'gpt-4o-mini',
+      model: 'llama-3.3-70b-versatile',
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: prompt },
@@ -61,29 +51,59 @@ async function callOpenAI(prompt: string, systemPrompt: string): Promise<LLMResp
     },
     {
       headers: {
-        Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+        Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
         'content-type': 'application/json',
       },
       timeout: 30000,
     }
   );
   return {
-    content: response.data.choices[0].message.content,
-    model: response.data.model,
-    provider: 'openai',
+    content: response.data.choices?.[0]?.message?.content || '',
+    model: response.data.model || 'llama-3.3-70b-versatile',
+    provider: 'groq',
     latencyMs: Date.now() - start,
     tokensUsed: response.data.usage?.completion_tokens,
   };
 }
 
-// ─── Ollama (local fallback) ───────────────────────────────────────────────────
+async function callOpenRouter(prompt: string, systemPrompt: string): Promise<LLMResponse> {
+  const start = Date.now();
+  const response = await axios.post(
+    'https://openrouter.ai/api/v1/chat/completions',
+    {
+      model: 'openai/gpt-4o-mini',
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: prompt },
+      ],
+      max_tokens: 1024,
+      temperature: 0.1,
+    },
+    {
+      headers: {
+        Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+        'HTTP-Referer': process.env.OPENROUTER_REFERER || 'https://esc.local',
+        'X-Title': process.env.OPENROUTER_TITLE || 'ESC Backend',
+        'content-type': 'application/json',
+      },
+      timeout: 30000,
+    }
+  );
+  return {
+    content: response.data.choices?.[0]?.message?.content || '',
+    model: response.data.model || 'openai/gpt-4o-mini',
+    provider: 'openrouter',
+    latencyMs: Date.now() - start,
+    tokensUsed: response.data.usage?.completion_tokens,
+  };
+}
 
 async function callOllama(prompt: string, systemPrompt: string): Promise<LLMResponse> {
   const start = Date.now();
   const response = await axios.post(
     `${process.env.OLLAMA_BASE_URL || 'http://localhost:11434'}/api/chat`,
     {
-      model: 'llama3.2',
+      model: process.env.OLLAMA_MODEL || 'llama3.2',
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: prompt },
@@ -94,7 +114,7 @@ async function callOllama(prompt: string, systemPrompt: string): Promise<LLMResp
   );
   return {
     content: response.data.message.content,
-    model: response.data.model || 'llama3.2',
+    model: response.data.model || process.env.OLLAMA_MODEL || 'llama3.2',
     provider: 'ollama',
     latencyMs: Date.now() - start,
   };
@@ -119,11 +139,13 @@ export class LLMOrchestrator {
   private providers: LLMProvider[];
 
   constructor() {
-    this.providers = [
-      (process.env.PRIMARY_LLM as LLMProvider) || 'claude',
-      (process.env.FALLBACK_LLM as LLMProvider) || 'openai',
-      (process.env.TERTIARY_LLM as LLMProvider) || 'ollama',
-    ];
+    const configured = [
+      (process.env.PRIMARY_LLM as LLMProvider) || 'google',
+      (process.env.FALLBACK_LLM as LLMProvider) || 'groq',
+      (process.env.TERTIARY_LLM as LLMProvider) || 'openrouter',
+    ].filter((provider): provider is LLMProvider => Boolean(provider));
+
+    this.providers = configured.filter((provider, index, self) => self.indexOf(provider) === index);
   }
 
   private async callProvider(
@@ -132,10 +154,11 @@ export class LLMOrchestrator {
     systemPrompt: string
   ): Promise<LLMResponse> {
     switch (provider) {
-      case 'claude':  return callClaude(prompt, systemPrompt);
-      case 'openai':  return callOpenAI(prompt, systemPrompt);
-      case 'ollama':  return callOllama(prompt, systemPrompt);
-      default:        throw new Error(`Unknown LLM provider: ${provider}`);
+      case 'google': return callGoogleStudio(prompt, systemPrompt);
+      case 'groq': return callGroq(prompt, systemPrompt);
+      case 'openrouter': return callOpenRouter(prompt, systemPrompt);
+      case 'ollama': return callOllama(prompt, systemPrompt);
+      default: throw new Error(`Unknown LLM provider: ${provider}`);
     }
   }
 
